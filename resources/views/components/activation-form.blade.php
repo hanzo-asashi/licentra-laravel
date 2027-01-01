@@ -13,7 +13,7 @@
             type="text" 
             name="license_key" 
             id="license_key" 
-            placeholder="XXXX-XXXX-XXXX-XXXX"
+            placeholder="LCN-XXXX-XXXX-XXXX-XXXX"
             value="{{ old('license_key', config('licentra-laravel.license_key')) }}"
             required
             class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm dark:bg-gray-900 dark:border-gray-600 dark:text-white px-3 py-2 border"

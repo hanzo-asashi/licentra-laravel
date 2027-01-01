@@ -25,7 +25,7 @@ class LicentraHealthCommand extends Command
         /** @var string $licenseKey */
         $licenseKey = config('licentra-laravel.license_key', '');
         /** @var bool $verifySsl */
-        $verifySsl = config('licentra-laravel.verify_ssl', false);
+        $verifySsl = config('licentra-laravel.verify_ssl', true);
 
         $checks = [];
 
@@ -66,11 +66,14 @@ class LicentraHealthCommand extends Command
             ! empty($pubKey) ? 'Loaded RSA Public Key' : 'Public key not loaded',
         ];
 
-        // Check 4: Server Connectivity
+        // Check 4: Server Connectivity (/api/health)
         $serverReachable = false;
         $serverMessage = '';
         try {
-            $response = Http::withOptions(['verify' => $verifySsl])->timeout(5)->get("{$baseUrl}/api/license/public-key");
+            $response = Http::withOptions(['verify' => $verifySsl])
+                ->timeout(5)
+                ->withHeaders(['Accept' => 'application/json'])
+                ->get(rtrim($baseUrl, '/').'/api/health');
             $serverReachable = $response->successful();
             $serverMessage = $serverReachable ? "HTTP {$response->status()} Connected" : "HTTP {$response->status()} Failed";
         } catch (Exception $e) {

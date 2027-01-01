@@ -319,9 +319,14 @@ it('saves and loads offline license file', function () {
 });
 
 it('renders blade components for Filament and Livewire', function () {
+    $data = ['status' => 'Active', 'license_key' => $this->licenseKey];
+    $json = CryptoVerifier::deterministicJsonEncode($data);
+    openssl_sign($json, $rawSig, $this->privateKey, OPENSSL_ALGO_SHA256);
+
     Http::fake([
         'https://licentra.test/api/license/ping' => Http::response([
-            'data' => ['status' => 'valid', 'license_key' => $this->licenseKey],
+            'data' => $data,
+            'signature' => base64_encode($rawSig),
         ], 200),
     ]);
 
@@ -331,6 +336,10 @@ it('renders blade components for Filament and Livewire', function () {
 
 it('runs health check and update commands successfully', function () {
     Http::fake([
+        'https://licentra.test/api/health' => Http::response([
+            'status' => 'ok',
+            'timestamp' => now()->toIso8601String(),
+        ], 200),
         'https://licentra.test/api/license/public-key' => Http::response([
             'public_key' => $this->publicKey,
         ], 200),
@@ -399,9 +408,16 @@ it('allows minor backward clock drift within tolerance but detects major clock t
     // Set last timestamp to 100 seconds ahead of current time
     Cache::put($cacheKey, encrypt(time() + 100), 3600);
 
+    $data = ['status' => 'Active', 'license_key' => $this->licenseKey];
+    $json = CryptoVerifier::deterministicJsonEncode($data);
+    openssl_sign($json, $rawSig, $this->privateKey, OPENSSL_ALGO_SHA256);
+
     // Ping should succeed because 100 seconds is within 300 seconds tolerance
     Http::fake([
-        'https://licentra.test/api/license/ping' => Http::response(['data' => ['status' => 'valid']], 200),
+        'https://licentra.test/api/license/ping' => Http::response([
+            'data' => $data,
+            'signature' => base64_encode($rawSig),
+        ], 200),
     ]);
     expect(LicentraLaravel::ping())->toBeTrue();
 
@@ -428,9 +444,21 @@ it('retrieves limits and checks quota thresholds accurately', function () {
 });
 
 it('runs licentra:sync artisan command successfully', function () {
+    $pingData = ['status' => 'Active', 'license_key' => $this->licenseKey];
+    openssl_sign(CryptoVerifier::deterministicJsonEncode($pingData), $pingSig, $this->privateKey, OPENSSL_ALGO_SHA256);
+
+    $crlData = ['revoked_licenses' => [], 'generated_at' => now()->toIso8601String()];
+    openssl_sign(CryptoVerifier::deterministicJsonEncode($crlData), $crlSig, $this->privateKey, OPENSSL_ALGO_SHA256);
+
     Http::fake([
-        'https://licentra.test/api/license/ping' => Http::response(['data' => ['status' => 'valid']], 200),
-        'https://licentra.test/api/license/crl' => Http::response(['data' => ['revoked_licenses' => []]], 200),
+        'https://licentra.test/api/license/ping' => Http::response([
+            'data' => $pingData,
+            'signature' => base64_encode($pingSig),
+        ], 200),
+        'https://licentra.test/api/license/crl' => Http::response([
+            'data' => $crlData,
+            'signature' => base64_encode($crlSig),
+        ], 200),
     ]);
 
     $this->artisan('licentra:sync', ['--force' => true])
@@ -479,4 +507,207 @@ it('supports multi-tenant scoped instances and dynamic key resolution', function
     LicentraLaravel::resolveLicenseKeyUsing(fn () => 'LCN-DYNAMIC-RESOLVED');
     $dynamicSdk = LicentraLaravel::forLicenseKey('');
     expect($dynamicSdk->getLicenseKey())->toBe('LCN-DYNAMIC-RESOLVED');
+});
+
+it('checks server health via /api/health', function () {
+    Http::fake([
+        'https://licentra.test/api/health' => Http::response([
+            'status' => 'ok',
+            'timestamp' => '2027-01-01T13:00:00+00:00',
+        ], 200),
+    ]);
+
+    $health = LicentraLaravel::health();
+    expect($health['status'])->toBe('ok');
+});
+
+it('deactivates machine via /api/license/deactivate and clears cached status including offline flag', function () {
+    $payload = [
+        'license_key' => $this->licenseKey,
+        'features' => ['premium'],
+    ];
+    openssl_sign(CryptoVerifier::deterministicJsonEncode($payload), $rawSig, $this->privateKey, OPENSSL_ALGO_SHA256);
+
+    LicentraLaravel::activateOfflineLicense(json_encode([
+        'payload' => $payload,
+        'signature' => base64_encode($rawSig),
+    ]));
+
+    expect(LicentraLaravel::isLicensed())->toBeTrue();
+    expect(LicentraLaravel::isOffline())->toBeTrue();
+
+    Http::fake([
+        'https://licentra.test/api/license/deactivate' => Http::response([
+            'message' => 'Machine deactivated successfully',
+            'active_machines' => 0,
+            'max_machines' => 3,
+        ], 200),
+    ]);
+
+    $res = LicentraLaravel::deactivate('test-machine-hash');
+    expect($res['active_machines'])->toBe(0);
+    expect(LicentraLaravel::isLicensed())->toBeFalse();
+    expect(LicentraLaravel::isOffline())->toBeFalse();
+});
+
+it('requests self-serve trial license with RSA verification and handles 422 duplicate cleanly', function () {
+    $data = [
+        'status' => 'Active',
+        'license_key' => 'LCN-ACDE-FGHJ-KMNP-QRST',
+        'features' => ['core'],
+    ];
+    openssl_sign(CryptoVerifier::deterministicJsonEncode($data), $rawSig, $this->privateKey, OPENSSL_ALGO_SHA256);
+
+    Http::fake([
+        'https://licentra.test/api/license/trial' => Http::sequence()
+            ->push([
+                'message' => 'Trial license successfully generated for 14 days.',
+                'license_key' => 'LCN-ACDE-FGHJ-KMNP-QRST',
+                'valid_until' => now()->addDays(14)->toDateString(),
+                'trial_days' => 14,
+                'data' => $data,
+                'signature' => base64_encode($rawSig),
+            ], 201)
+            ->push([
+                'message' => 'A trial license has already been issued for this email and product recently.',
+            ], 422),
+    ]);
+
+    $trial = LicentraLaravel::requestTrial('user@example.com', 'Budi', 'aquanusa');
+    expect($trial['license_key'])->toBe('LCN-ACDE-FGHJ-KMNP-QRST');
+    expect($trial['trial_days'])->toBe(14);
+
+    expect(fn () => LicentraLaravel::requestTrial('user@example.com', 'Budi', 'aquanusa'))
+        ->toThrow(Exception::class, 'already been issued');
+});
+
+it('downloads release using server base URL and verifies SHA-256 checksum', function () {
+    $binary = 'fake-zip-release-binary-payload';
+    $validChecksum = hash('sha256', $binary);
+
+    Http::fake([
+        'https://licentra.test/api/releases/download*' => Http::response($binary, 200),
+    ]);
+
+    $savePath = sys_get_temp_dir().'/licentra_release_test_'.uniqid().'.zip';
+
+    $ok = LicentraLaravel::downloadRelease('2.0.0', $savePath, 'signed-token', $validChecksum);
+    expect($ok)->toBeTrue();
+    expect(file_get_contents($savePath))->toBe($binary);
+    @unlink($savePath);
+
+    expect(fn () => LicentraLaravel::downloadRelease('2.0.0', $savePath, 'signed-token', str_repeat('0', 64)))
+        ->toThrow(Exception::class, 'checksum mismatch');
+});
+
+it('rejects unsigned webhooks with 401 when public key is configured', function () {
+    Event::fake();
+
+    $response = $this->postJson('/licentra/webhook', [
+        'event' => 'license.revoked',
+        'data' => ['license_key' => $this->licenseKey, 'status' => 'Revoked'],
+    ]);
+
+    $response->assertStatus(401);
+    Event::assertNotDispatched(LicenseRevoked::class);
+});
+
+it('rejects unsigned activation responses and mismatched replay nonces', function () {
+    $mismatchedData = [
+        'status' => 'Active',
+        'license_key' => $this->licenseKey,
+        'nonce' => 'wrong-nonce',
+    ];
+    openssl_sign(CryptoVerifier::deterministicJsonEncode($mismatchedData), $rawSig, $this->privateKey, OPENSSL_ALGO_SHA256);
+
+    Http::fake([
+        'https://licentra.test/api/license/activate' => Http::sequence()
+            ->push([
+                'message' => 'License activated successfully',
+                'data' => ['status' => 'Active', 'license_key' => $this->licenseKey],
+            ], 200)
+            ->push([
+                'data' => $mismatchedData,
+                'signature' => base64_encode($rawSig),
+            ], 200),
+    ]);
+
+    expect(fn () => LicentraLaravel::activate())
+        ->toThrow(Exception::class, 'missing required RSA signature');
+
+    expect(fn () => LicentraLaravel::activate())
+        ->toThrow(Exception::class, 'nonce replay verification');
+});
+
+it('invalidates cached license status and features when server rejects ping with 403', function () {
+    $data = [
+        'status' => 'Active',
+        'license_key' => $this->licenseKey,
+        'features' => ['premium'],
+    ];
+    openssl_sign(CryptoVerifier::deterministicJsonEncode($data), $rawSig, $this->privateKey, OPENSSL_ALGO_SHA256);
+
+    Http::fake([
+        'https://licentra.test/api/license/ping' => Http::sequence()
+            ->push(['data' => $data, 'signature' => base64_encode($rawSig)], 200)
+            ->push(['status' => 'invalid', 'message' => 'License expired or invalid'], 403),
+    ]);
+
+    expect(LicentraLaravel::ping())->toBeTrue();
+    expect(LicentraLaravel::isLicensed())->toBeTrue();
+    expect(LicentraLaravel::hasFeature('premium'))->toBeTrue();
+
+    // Force fresh ping after revocation
+    Cache::forget("licentra_ping_{$this->licenseKey}");
+
+    expect(LicentraLaravel::ping())->toBeFalse();
+    expect(LicentraLaravel::isLicensed())->toBeFalse();
+    expect(LicentraLaravel::hasFeature('premium'))->toBeFalse();
+});
+
+it('respects end-of-day valid_until, grace_period_days, and machine/domain bindings for offline licenses', function () {
+    // Expired yesterday, but within 3-day grace period => valid
+    $gracePayload = [
+        'license_key' => $this->licenseKey,
+        'valid_until' => date('Y-m-d', strtotime('-1 day')),
+        'grace_period_days' => 3,
+        'machine_hash' => 'machine-abc',
+        'domain' => 'https://www.example.test',
+    ];
+    openssl_sign(CryptoVerifier::deterministicJsonEncode($gracePayload), $sig1, $this->privateKey, OPENSSL_ALGO_SHA256);
+    $graceLic = json_encode(['payload' => $gracePayload, 'signature' => base64_encode($sig1)]);
+
+    $verified = CryptoVerifier::verifyOfflineLicense($graceLic, $this->publicKey, 'machine-abc', 'example.test');
+    expect($verified['license_key'])->toBe($this->licenseKey);
+
+    expect(fn () => CryptoVerifier::verifyOfflineLicense($graceLic, $this->publicKey, 'wrong-machine'))
+        ->toThrow(RuntimeException::class, 'different machine');
+
+    expect(fn () => CryptoVerifier::verifyOfflineLicense($graceLic, $this->publicKey, 'machine-abc', 'other.test'))
+        ->toThrow(RuntimeException::class, 'different domain');
+
+    // Past grace period => expired
+    $expiredPayload = [
+        'license_key' => $this->licenseKey,
+        'valid_until' => date('Y-m-d', strtotime('-5 days')),
+        'grace_period_days' => 2,
+    ];
+    openssl_sign(CryptoVerifier::deterministicJsonEncode($expiredPayload), $sig2, $this->privateKey, OPENSSL_ALGO_SHA256);
+    $expiredLic = json_encode(['payload' => $expiredPayload, 'signature' => base64_encode($sig2)]);
+
+    expect(fn () => CryptoVerifier::verifyOfflineLicense($expiredLic, $this->publicKey))
+        ->toThrow(RuntimeException::class, 'expired');
+});
+
+it('loads RSA public key from configured public_key_path file when public_key env is empty', function () {
+    $keyFile = sys_get_temp_dir().'/licentra_pub_'.uniqid().'.pem';
+    file_put_contents($keyFile, $this->publicKey);
+
+    config()->set('licentra-laravel.public_key', null);
+    config()->set('licentra-laravel.public_key_path', $keyFile);
+
+    $sdk = new Licentra\LicentraLaravel\LicentraLaravel(publicKey: null);
+    expect($sdk->getPublicKey())->toBe(trim($this->publicKey));
+
+    @unlink($keyFile);
 });

@@ -41,7 +41,7 @@ class LicentraInstallLicenseCommand extends Command
 
         $this->info('Offline license verified and installed successfully!');
 
-        $targetPath = $customPath ?? storage_path('app/licentra/license.lic');
+        $targetPath = $customPath ?? (string) config('licentra-laravel.license_file_path', storage_path('app/licentra/license.lic'));
 
         $this->table(['Property', 'Value'], [
             ['License Key', $payload['license_key'] ?? 'N/A'],

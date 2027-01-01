@@ -51,7 +51,7 @@ class LicentraLaravelServiceProvider extends PackageServiceProvider
             /** @var string|null $publicKey */
             $publicKey = config('licentra-laravel.public_key');
             /** @var bool $verifySsl */
-            $verifySsl = config('licentra-laravel.verify_ssl', false);
+            $verifySsl = config('licentra-laravel.verify_ssl', true);
 
             return new LicentraLaravel(
                 baseUrl: $baseUrl,
