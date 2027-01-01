@@ -21,6 +21,15 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Developer Management REST API (v1) Token
+    |--------------------------------------------------------------------------
+    | Sanctum Bearer token used by LicentraLaravel::management() for /api/v1/*.
+    */
+    'api_token' => env('LICENTRA_API_TOKEN'),
+    'api_timeout' => env('LICENTRA_API_TIMEOUT', 15),
+
+    /*
+    |--------------------------------------------------------------------------
     | Product Slug
     |--------------------------------------------------------------------------
     */
@@ -33,7 +42,7 @@ return [
     */
     'public_key' => env('LICENTRA_PUBLIC_KEY'),
     'public_key_path' => env('LICENTRA_PUBLIC_KEY_PATH', storage_path('keys/licentra_public.pem')),
-    'license_file_path' => env('LICENTRA_LICENSE_FILE_PATH', storage_path('app/license/license.lic')),
+    'license_file_path' => env('LICENTRA_LICENSE_FILE_PATH', storage_path('app/licentra/license.lic')),
     'cache_key' => env('LICENTRA_CACHE_KEY', 'licentra_active_license'),
     'default_features' => [],
     'default_limits' => [],

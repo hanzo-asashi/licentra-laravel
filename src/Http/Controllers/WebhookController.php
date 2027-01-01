@@ -27,7 +27,11 @@ class WebhookController extends Controller
         $licenseKey = $payload['license_key'] ?? $request->input('license_key');
 
         $pubKey = LicentraLaravel::getPublicKey();
-        if (! empty($signature) && ! empty($pubKey)) {
+        if (! empty($pubKey)) {
+            if (empty($signature)) {
+                return response()->json(['message' => 'Missing webhook signature'], 401);
+            }
+
             $jsonPayload = CryptoVerifier::deterministicJsonEncode($payload);
             if (! CryptoVerifier::verifySignature($jsonPayload, $signature, $pubKey)) {
                 return response()->json(['message' => 'Invalid webhook signature'], 401);
